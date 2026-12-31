@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, mkdir, symlink, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, mkdir, symlink, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request as httpRequest } from "node:http";
 import { createDaemonServer } from "../src/server.ts";
+import { verifyAuditLog } from "../src/audit.ts";
 
 const DEFAULT_TOKEN = "test-token-for-tests";
 
@@ -17,9 +18,20 @@ const DEFAULT_TOKEN = "test-token-for-tests";
 async function withServer(
   repoRoot: string | undefined,
   fn: (base: string, authedFetch: typeof fetch) => Promise<void>,
-  token: string = DEFAULT_TOKEN
+  token: string = DEFAULT_TOKEN,
+  auditLogPath?: string
 ): Promise<void> {
-  const server = createDaemonServer({ repoRoot, token });
+  // Each test gets its own temp audit log unless the caller supplies one.
+  let tmpAuditDir: string | undefined;
+  let resolvedAuditPath: string;
+  if (auditLogPath !== undefined) {
+    resolvedAuditPath = auditLogPath;
+  } else {
+    tmpAuditDir = await mkdtemp(join(tmpdir(), "vigilgate-audit-"));
+    resolvedAuditPath = join(tmpAuditDir, "audit.jsonl");
+  }
+
+  const server = createDaemonServer({ repoRoot, token, auditLogPath: resolvedAuditPath });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (address === null || typeof address === "string") {
@@ -37,6 +49,9 @@ async function withServer(
     await fn(base, authedFetch as typeof fetch);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (tmpAuditDir !== undefined) {
+      await rm(tmpAuditDir, { recursive: true, force: true });
+    }
   }
 }
 
