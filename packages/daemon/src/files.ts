@@ -4,15 +4,22 @@ import { join, relative, resolve, isAbsolute, basename } from "node:path";
 const SKIP_DIRS = new Set([".git", "node_modules", "dist"]);
 
 const SECRET_PATTERNS = [
-  /^\.env/,
-  /\.pem$/,
-  /\.key$/,
-  /^id_rsa/,
-  /^credentials/,
+  /^\.env/i,
+  /\.pem$/i,
+  /\.key$/i,
+  /^id_rsa/i,
+  /^id_ed25519/i,
+  /^id_ecdsa/i,
+  /^credentials/i,
+  /\.p12$/i,
+  /\.pfx$/i,
+  /^\.npmrc$/i,
+  /^\.netrc$/i,
 ];
 
 export const MAX_FILE_BYTES = 1 * 1024 * 1024; // 1 MB
 export const BINARY_PROBE_BYTES = 8 * 1024;    // 8 KB
+const MAX_MATCH_TEXT = 500;
 
 export function isSecretFile(name: string): boolean {
   return SECRET_PATTERNS.some((re) => re.test(name));
@@ -45,6 +52,13 @@ export class FileTooLargeError extends Error {
   }
 }
 
+export class IsDirectoryError extends Error {
+  constructor() {
+    super("path is a directory, not a file");
+    this.name = "IsDirectoryError";
+  }
+}
+
 /**
  * Resolve and validate a relative path against the repo root.
  * Throws PathError for any violation (fail closed).
@@ -53,8 +67,19 @@ export async function safePath(repoRoot: string, relPath: string): Promise<strin
   if (isAbsolute(relPath)) {
     throw new PathError("absolute paths are not allowed");
   }
-  if (relPath.split("/").includes("..")) {
+
+  const segments = relPath.split("/");
+
+  if (segments.includes("..")) {
     throw new PathError(".. segments are not allowed");
+  }
+
+  // Every segment must pass the same skip rules used by treeList
+  for (const seg of segments) {
+    if (seg === "") continue;
+    if (isSkippedEntry(seg)) {
+      throw new PathError(`path segment not accessible: ${seg}`);
+    }
   }
 
   const candidate = resolve(repoRoot, relPath);
@@ -73,7 +98,8 @@ export async function safePath(repoRoot: string, relPath: string): Promise<strin
     throw new PathError("symlink escapes repo root");
   }
 
-  if (isSecretFile(basename(relPath))) {
+  // Check secret on both the requested basename and the resolved basename
+  if (isSecretFile(basename(relPath)) || isSecretFile(basename(real))) {
     throw new PathError("secret files are not accessible");
   }
 
@@ -89,8 +115,19 @@ function hasBinaryContent(buf: Buffer): boolean {
 export async function treeList(repoRoot: string): Promise<string[]> {
   const realRoot = await realpath(repoRoot);
   const results: string[] = [];
+  const visitedDirs = new Set<string>();
 
   async function walk(dir: string): Promise<void> {
+    // Resolve the real path of this directory to detect cycles
+    let realDir: string;
+    try {
+      realDir = await realpath(dir);
+    } catch {
+      return;
+    }
+    if (visitedDirs.has(realDir)) return;
+    visitedDirs.add(realDir);
+
     const entries = await readdir(dir, { withFileTypes: true });
     for (const entry of entries) {
       if (isSkippedEntry(entry.name)) continue;
@@ -117,7 +154,8 @@ export async function treeList(repoRoot: string): Promise<string[]> {
         if (targetStat.isDirectory()) {
           await walk(full);
         } else if (targetStat.isFile()) {
-          if (!isSecretFile(entry.name)) {
+          // Check secret on both the link name and the resolved target name
+          if (!isSecretFile(entry.name) && !isSecretFile(basename(real))) {
             results.push(relative(repoRoot, full));
           }
         }
@@ -157,6 +195,9 @@ export async function readSlice(
   const abs = await safePath(repoRoot, relPath);
 
   const fileStat = await lstat(abs);
+  if (fileStat.isDirectory()) {
+    throw new IsDirectoryError();
+  }
   if (fileStat.size > MAX_FILE_BYTES) {
     throw new FileTooLargeError();
   }
@@ -192,9 +233,10 @@ export async function searchFiles(
     if (results.length >= 100) break;
     const abs = join(repoRoot, relPath);
 
-    let fileStat: Awaited<ReturnType<typeof lstat>>;
+    // Use stat (follows symlinks) so a symlink to a large file is correctly sized
+    let fileStat: Awaited<ReturnType<typeof stat>>;
     try {
-      fileStat = await lstat(abs);
+      fileStat = await stat(abs);
     } catch {
       continue;
     }
@@ -212,7 +254,10 @@ export async function searchFiles(
     for (let i = 0; i < lines.length; i++) {
       if (results.length >= 100) break;
       if (lines[i].includes(query)) {
-        results.push({ path: relPath, line: i + 1, text: lines[i] });
+        const text = lines[i].length > MAX_MATCH_TEXT
+          ? lines[i].slice(0, MAX_MATCH_TEXT)
+          : lines[i];
+        results.push({ path: relPath, line: i + 1, text });
       }
     }
   }

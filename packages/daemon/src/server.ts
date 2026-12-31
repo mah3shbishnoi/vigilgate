@@ -7,6 +7,7 @@ import {
   PathError,
   BinaryFileError,
   FileTooLargeError,
+  IsDirectoryError,
 } from "./files.ts";
 
 export interface DaemonOptions {
@@ -23,6 +24,12 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 
 function repoError(res: ServerResponse): void {
   sendJson(res, 503, { ok: false, error: "VIGILGATE_REPO not configured" });
+}
+
+/** Accept only strings that are strictly decimal integers, e.g. "1", "42". */
+function parseStrictInt(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  return parseInt(raw, 10);
 }
 
 export function createDaemonServer(options: DaemonOptions = {}): Server {
@@ -49,18 +56,22 @@ export function createDaemonServer(options: DaemonOptions = {}): Server {
 
     if (req.method === "GET" && url.pathname === "/read") {
       if (!repoRoot) { repoError(res); return; }
+
       const path = url.searchParams.get("path") ?? "";
       if (!path) {
         sendJson(res, 400, { ok: false, error: "path is required" });
         return;
       }
-      const startParam = url.searchParams.get("start");
-      const endParam = url.searchParams.get("end");
-      const start = startParam !== null ? parseInt(startParam, 10) : 1;
-      const end = endParam !== null ? parseInt(endParam, 10) : 9_999_999;
+
+      const startRaw = url.searchParams.get("start");
+      const endRaw = url.searchParams.get("end");
+
+      const start = startRaw !== null ? parseStrictInt(startRaw) : 1;
+      const end   = endRaw   !== null ? parseStrictInt(endRaw)   : 9_999_999;
+
       if (
-        !Number.isInteger(start) ||
-        !Number.isInteger(end) ||
+        start === null ||
+        end === null ||
         start < 1 ||
         end < 1 ||
         start > end
@@ -68,12 +79,15 @@ export function createDaemonServer(options: DaemonOptions = {}): Server {
         sendJson(res, 400, { ok: false, error: "start and end must be positive integers with start <= end" });
         return;
       }
+
       try {
         const result = await readSlice(repoRoot, path, start, end);
         sendJson(res, 200, result);
       } catch (err) {
         if (err instanceof PathError) {
           sendJson(res, 403, { ok: false, error: err.message });
+        } else if (err instanceof IsDirectoryError) {
+          sendJson(res, 400, { ok: false, error: err.message });
         } else if (err instanceof BinaryFileError) {
           sendJson(res, 415, { ok: false, error: err.message });
         } else if (err instanceof FileTooLargeError) {
