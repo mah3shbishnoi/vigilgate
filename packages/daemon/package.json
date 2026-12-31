@@ -1,0 +1,14 @@
+{
+  "name": "@vigilgate/daemon",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "VigilGate local daemon: policy gate between AI coding agents and your codebase",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/index.ts",
+    "test": "node --test \"test/*.test.ts\""
+  }
+}
