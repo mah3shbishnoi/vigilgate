@@ -10,8 +10,8 @@ Thanks for helping. VigilGate is fully open source (MIT).
   threat note in the PR: what attack does this stop, what does it not stop?
 - No new runtime dependency without justification in the PR description.
 - Readable multi-line code. No minified or clever one-liners.
-- Conventional commits: `feat:`, `fix:`, `docs:`, `test:`, `chore:`.
-  Subject max 50 chars, imperative mood.
+- Plain commit messages, no prefixes like `feat:` or `chore:`.
+  Short human subject, max 5 words, e.g. "Add bearer token auth".
 
 ## Workflow
 
